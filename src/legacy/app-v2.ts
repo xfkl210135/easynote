@@ -18,6 +18,7 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
   const DB_STORE = "app-state";
   const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
   const MAX_FILE_BYTES = 25 * 1024 * 1024;
+  const NOTE_IMPORT_FILE_PATTERN = /\.(md|markdown|mdown|mkd|mkdn|txt|text|html|htm|xhtml|rtf|doc|docx|odt)$/i;
   const CATEGORY_COLORS = ["#4f7df3", "#24a173", "#9b65d7", "#e38a36", "#e15d6f", "#32a3b7"];
   const DEFAULT_LAYOUT = { sidebarWidth: 230, listWidth: 354, sidebar: true, list: true, editor: true, focus: false, preFocus: null, split: false, splitRatio: 50, secondaryNoteId: null, outline: true, expandedFolders: null };
 
@@ -42,6 +43,10 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     trashActions: $("#trashActions"), restoreButton: $("#restoreButton"), permanentDeleteButton: $("#permanentDeleteButton"),
     trashToolbar: $("#trashToolbar"), trashSelectionSummary: $("#trashSelectionSummary"), trashSelectAllButton: $("#trashSelectAllButton"), restoreSelectedButton: $("#restoreSelectedButton"), permanentDeleteSelectedButton: $("#permanentDeleteSelectedButton"), emptyTrashButton: $("#emptyTrashButton"),
     importButton: $("#importButton"), exportButton: $("#exportButton"), importFile: $("#importFile"),
+    noteImportBackdrop: $("#noteImportBackdrop"), noteImportDialog: $("#noteImportDialog"), noteImportClose: $("#noteImportClose"),
+    noteImportFolder: $("#noteImportFolder"), noteImportDrop: $("#noteImportDrop"), noteImportFile: $("#noteImportFile"),
+    noteImportQueue: $("#noteImportQueue"), noteImportStatus: $("#noteImportStatus"), noteImportBackup: $("#noteImportBackup"),
+    noteImportCancel: $("#noteImportCancel"), noteImportConfirm: $("#noteImportConfirm"),
     imageFile: $("#imageFile"), insertImage: $("#insertImage"), insertLink: $("#insertLink"), clearFormat: $("#clearFormat"),
     fontFamilySelect: $("#fontFamilySelect"), fontSizeSelect: $("#fontSizeSelect"), formatPainterButton: $("#formatPainterButton"),
     backToList: $("#backToList"), editorMore: $("#editorMore"), imageDropHint: $("#imageDropHint"),
@@ -103,6 +108,9 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
   let dialogState = null;
   let moveTreeState = null;
   let pendingUploadFolderId = "";
+  let pendingNoteImportFiles = [];
+  let pendingNoteImportFolderId = "";
+  let noteImportBusy = false;
   let fileObjectUrl = null;
   let taskManager = null;
   let scheduleManager = null;
@@ -1511,9 +1519,280 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     reader.readAsText(file);
   }
 
-  function triggerMarkdownImport() {
-    els.importFile.accept = ".md,.markdown,text/markdown";
-    els.importFile.click();
+  function noteImportFileKind(file) {
+    const name = String(file?.name || "");
+    if (/\.json$/i.test(name)) return "json";
+    if (NOTE_IMPORT_FILE_PATTERN.test(name)) return "note";
+    return "unsupported";
+  }
+
+  function noteImportFormatLabel(file) {
+    const extension = String(file?.name || "").split(".").pop()?.toLowerCase() || "";
+    const labels = {
+      md: "Markdown", markdown: "Markdown", mdown: "Markdown", mkd: "Markdown", mkdn: "Markdown",
+      txt: "纯文本", text: "纯文本", html: "HTML", htm: "HTML", xhtml: "HTML",
+      rtf: "RTF", doc: "RTF/Word 97", docx: "Word", odt: "OpenDocument", json: "JSON 备份",
+    };
+    return labels[extension] || "不支持的格式";
+  }
+
+  function getNoteImportSelection() {
+    const files = pendingNoteImportFiles;
+    const jsonFiles = files.filter((file) => noteImportFileKind(file) === "json");
+    const noteFiles = files.filter((file) => noteImportFileKind(file) === "note");
+    const validNoteFiles = noteFiles.filter((file) => file.size <= MAX_FILE_BYTES);
+    const oversized = noteFiles.length - validNoteFiles.length;
+    const unsupported = files.filter((file) => noteImportFileKind(file) === "unsupported").length;
+    const mixedJson = jsonFiles.length > 0 && files.length > 1;
+    const jsonOnly = jsonFiles.length === 1 && files.length === 1;
+    return { files, jsonFiles, noteFiles, validNoteFiles, oversized, unsupported, mixedJson, jsonOnly };
+  }
+
+  function setNoteImportStatus(message = "", tone = "") {
+    if (!els.noteImportStatus) return;
+    els.noteImportStatus.textContent = message;
+    els.noteImportStatus.classList.toggle("error", tone === "error");
+    els.noteImportStatus.classList.toggle("success", tone === "success");
+  }
+
+  function refreshNoteImportControls() {
+    if (!els.noteImportConfirm) return;
+    const selection = getNoteImportSelection();
+    const canImport = !noteImportBusy && (selection.jsonOnly || (selection.validNoteFiles.length > 0 && !selection.mixedJson));
+    els.noteImportConfirm.disabled = !canImport;
+    els.noteImportConfirm.textContent = selection.jsonOnly ? "打开备份导入" : selection.validNoteFiles.length ? `导入 ${selection.validNoteFiles.length} 篇` : "导入";
+    els.noteImportDialog.classList.toggle("busy", noteImportBusy);
+    [els.noteImportClose, els.noteImportCancel, els.noteImportBackup, els.noteImportFile, els.noteImportFolder].forEach((element) => { if (element) element.disabled = noteImportBusy; });
+  }
+
+  function renderNoteImportFolders(selectedId = "") {
+    if (!els.noteImportFolder) return;
+    const rootOption = document.createElement("option");
+    rootOption.value = "";
+    rootOption.textContent = "未归档（不放入文件夹）";
+    const options = [rootOption];
+    const flattened = [];
+    const seen = new Set();
+    const flatten = (parentId, depth) => getChildFolders(parentId).forEach((folder) => {
+      if (seen.has(folder.id)) return;
+      seen.add(folder.id);
+      flattened.push({ folder, depth });
+      flatten(folder.id, depth + 1);
+    });
+    flatten(null, 0);
+    state.categories.filter((folder) => !seen.has(folder.id)).forEach((folder) => flattened.push({ folder, depth: 0 }));
+    flattened.forEach(({ folder, depth }) => {
+      const option = document.createElement("option");
+      option.value = folder.id;
+      option.textContent = `${"　".repeat(depth)}${depth ? "└ " : ""}${folder.name}`;
+      options.push(option);
+    });
+    els.noteImportFolder.replaceChildren(...options);
+    els.noteImportFolder.value = getCategory(selectedId) ? selectedId : "";
+  }
+
+  function renderNoteImportQueue() {
+    if (!els.noteImportQueue) return;
+    const selection = getNoteImportSelection();
+    const hasFiles = selection.files.length > 0;
+    els.noteImportQueue.hidden = !hasFiles;
+    if (hasFiles) {
+      const rows = selection.files.map((file) => {
+        const kind = noteImportFileKind(file);
+        const tooLarge = kind === "note" && file.size > MAX_FILE_BYTES;
+        const unsupported = kind === "unsupported" || tooLarge;
+        const detail = kind === "json"
+          ? "完整备份"
+          : kind === "note"
+            ? `${noteImportFormatLabel(file)} · ${formatBytes(file.size)}${tooLarge ? " · 超过 25 MB" : ""}`
+            : "不支持的格式";
+        return `<li class="${unsupported ? "unsupported" : ""}"><span title="${escapeAttr(file.name)}">${escapeHtml(file.name)}</span><small>${escapeHtml(detail)}</small></li>`;
+      }).join("");
+      els.noteImportQueue.innerHTML = `<div class="note-import-queue-head"><strong>已选择 ${selection.files.length} 个文件</strong><button type="button" data-note-import-clear>清空</button></div><ul>${rows}</ul>`;
+    } else {
+      els.noteImportQueue.innerHTML = "";
+    }
+    if (!noteImportBusy) {
+      if (selection.mixedJson) setNoteImportStatus("完整备份 JSON 需要单独导入，请只选择一个备份文件。", "error");
+      else if (selection.jsonOnly) setNoteImportStatus("检测到完整备份 JSON，点击“打开备份导入”后选择合并或替换。");
+      else if (selection.validNoteFiles.length === 0) setNoteImportStatus(hasFiles ? "所选文件均不受支持或超过 25 MB 限制。" : "", hasFiles ? "error" : "");
+      else {
+        const skipped = selection.unsupported + selection.oversized;
+        setNoteImportStatus(`将创建 ${selection.validNoteFiles.length} 篇独立笔记${skipped ? `，另有 ${skipped} 个文件会被跳过` : "，每个文件对应一篇正文"}。`);
+      }
+    }
+    refreshNoteImportControls();
+  }
+
+  function setNoteImportFiles(fileList) {
+    pendingNoteImportFiles = [...(fileList || [])].filter(Boolean);
+    renderNoteImportQueue();
+  }
+
+  function getDefaultImportFolderId(explicitFolderId = "") {
+    if (typeof explicitFolderId === "string" && explicitFolderId && getCategory(explicitFolderId)) return explicitFolderId;
+    if (activeView.startsWith("category:") && getCategory(activeView.slice(9))) return activeView.slice(9);
+    const active = getActiveNote();
+    return active?.categoryId && getCategory(active.categoryId) ? active.categoryId : "";
+  }
+
+  function openNoteImportDialog(folderId = "") {
+    if (!state || !els.noteImportBackdrop) return;
+    noteImportBusy = false;
+    pendingNoteImportFolderId = getDefaultImportFolderId(folderId);
+    pendingNoteImportFiles = [];
+    renderNoteImportFolders(pendingNoteImportFolderId);
+    renderNoteImportQueue();
+    els.noteImportBackdrop.hidden = false;
+    els.noteImportFile.value = "";
+    requestAnimationFrame(() => els.noteImportDrop?.focus());
+  }
+
+  function closeNoteImportDialog(force = false) {
+    if (!els.noteImportBackdrop || (noteImportBusy && !force)) return;
+    els.noteImportBackdrop.hidden = true;
+    noteImportBusy = false;
+    pendingNoteImportFiles = [];
+    pendingNoteImportFolderId = "";
+    els.noteImportDialog.classList.remove("busy");
+    els.noteImportFile.value = "";
+    els.noteImportQueue.hidden = true;
+    els.noteImportQueue.innerHTML = "";
+    setNoteImportStatus("");
+    refreshNoteImportControls();
+  }
+
+  async function confirmNoteImport() {
+    if (noteImportBusy) return;
+    const selection = getNoteImportSelection();
+    if (selection.jsonOnly) {
+      const file = selection.files[0];
+      closeNoteImportDialog(true);
+      importData(file);
+      return;
+    }
+    if (selection.mixedJson) {
+      setNoteImportStatus("请取消混选，完整备份 JSON 需要单独导入。", "error");
+      return;
+    }
+    await importNoteFiles(selection.files, els.noteImportFolder.value || "");
+  }
+
+  async function importNoteFiles(files, folderId = "") {
+    const allFiles = [...(files || [])].filter(Boolean);
+    const candidates = allFiles.filter((file) => noteImportFileKind(file) === "note" && file.size <= MAX_FILE_BYTES);
+    const skippedCount = allFiles.length - candidates.length;
+    if (!candidates.length) {
+      setNoteImportStatus("没有可导入的笔记文件。支持 Markdown、TXT、HTML、RTF、DOCX 和 ODT。", "error");
+      showToast("没有可导入的笔记文件");
+      return;
+    }
+    noteImportBusy = true;
+    refreshNoteImportControls();
+    const importedNotes = [];
+    const failures = [];
+    let finalStatus = "";
+    let finalTone = "";
+    let shouldClose = false;
+    try {
+      await flushActiveWorkspace("import");
+      if (safety) await safety.flush();
+      const { parseNoteImportFile } = await import("../services/note-import");
+      for (const [index, file] of candidates.entries()) {
+        setNoteImportStatus(`正在处理 ${index + 1}/${candidates.length}：${file.name}`);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        try {
+          const imported = await parseNoteImportFile(file, { resolveAttachmentUrl: (id) => safety?.getAttachmentUrl(id) || null });
+          let categoryId = folderId && getCategory(folderId) ? folderId : "";
+          if (!categoryId && imported.categoryName) {
+            let category = state.categories.find((item) => item.name === imported.categoryName);
+            if (!category) {
+              category = { id: uid(), name: imported.categoryName, parentId: null, color: CATEGORY_COLORS[state.categories.length % CATEGORY_COLORS.length] };
+              state.categories.push(category);
+            }
+            categoryId = category.id;
+          }
+          const stamp = now();
+          importedNotes.push({
+            id: uid(),
+            title: imported.title,
+            categoryId,
+            tags: imported.tags,
+            favorite: imported.favorite,
+            createdAt: stamp,
+            updatedAt: stamp,
+            deletedAt: null,
+            content: imported.html,
+          });
+        } catch (error) {
+          failures.push({ file, message: String(error?.message || error || "读取失败") });
+        }
+      }
+      if (!importedNotes.length) {
+        pendingNoteImportFiles = failures.map((entry) => entry.file);
+        finalStatus = `导入失败：${failures.map((entry) => `${entry.file.name}（${entry.message}）`).join("；")}`;
+        finalTone = "error";
+        showToast("所选文件均未能导入");
+        return;
+      }
+      leaveWorkspaceModes();
+      state.notes.unshift(...importedNotes);
+      const importedDestinations = new Set(importedNotes.map((note) => note.categoryId || ""));
+      if (folderId && getCategory(folderId)) {
+        activeView = `category:${folderId}`;
+        expandFolderPath(folderId);
+      } else if (importedDestinations.size === 1) {
+        const destination = [...importedDestinations][0];
+        activeView = destination ? `category:${destination}` : "all";
+        if (destination) expandFolderPath(destination);
+      } else {
+        activeView = "all";
+      }
+      activeNoteId = importedNotes[0].id;
+      activeFileId = null;
+      activeLinkUrl = null;
+      searchTerm = "";
+      els.searchInput.value = "";
+      editMode = "rich";
+      setEditorMode(false);
+      render();
+      els.workspace.classList.add("editor-open");
+      const saved = await persist(true, "import");
+      if (!saved) {
+        pendingNoteImportFiles = [];
+        finalStatus = `已读取 ${importedNotes.length} 篇，但保存校验失败，请在数据安全中心重试保存。`;
+        finalTone = "error";
+        showToast("笔记已加入当前页面，但保存校验失败");
+        return;
+      }
+      if (failures.length) {
+        pendingNoteImportFiles = failures.map((entry) => entry.file);
+        finalStatus = `已导入 ${importedNotes.length} 篇；以下文件失败：${failures.map((entry) => `${entry.file.name}（${entry.message}）`).join("；")}`;
+        finalTone = "error";
+        showToast(`已导入 ${importedNotes.length} 篇笔记，${failures.length} 个文件失败`);
+      } else {
+        pendingNoteImportFiles = [];
+        shouldClose = true;
+        showToast(`已导入 ${importedNotes.length} 篇笔记${skippedCount ? `，跳过 ${skippedCount} 个文件` : ""}`);
+      }
+    } catch (error) {
+      finalStatus = `导入失败：${error?.message || error}`;
+      finalTone = "error";
+      showToast(finalStatus);
+    } finally {
+      noteImportBusy = false;
+      els.noteImportDialog.classList.remove("busy");
+      if (shouldClose) closeNoteImportDialog(true);
+      else {
+        renderNoteImportQueue();
+        if (finalStatus) setNoteImportStatus(finalStatus, finalTone);
+        refreshNoteImportControls();
+      }
+    }
+  }
+
+  function triggerMarkdownImport(folderId = "") {
+    openNoteImportDialog(folderId);
   }
 
   function saveCurrentRange(range) { if (range && els.contentEditor.contains(range.commonAncestorContainer)) savedEditorRange = range.cloneRange(); }
@@ -1947,12 +2226,12 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
   const menu = (label, action, options = {}) => ({ label, action, ...options });
   function sortItems() { return [menu("最近编辑", "sort", { value: "updated" }), menu("最近创建", "sort", { value: "created" }), menu("标题排序", "sort", { value: "title" })]; }
   function moveTreeMenuItem(kind, targetId, label = "移动到文件夹") { return menu(label, "open-move-tree", { value: `${kind}|${targetId}` }); }
-  function folderMenu(folder) { return [menu("新建笔记", "new-note", { value: folder.id }), menu("上传本地文件", "upload-file", { value: folder.id }), menu("新建子文件夹", "new-subfolder", { value: folder.id }), sep(), menu("重命名文件夹", "rename-category", { value: folder.id }), moveTreeMenuItem("folder", folder.id, "移动文件夹"), menu("删除文件夹", "delete-category", { value: folder.id, danger: true })]; }
+  function folderMenu(folder) { return [menu("新建笔记", "new-note", { value: folder.id }), menu("导入笔记文件", "import-markdown", { value: folder.id }), menu("上传本地文件", "upload-file", { value: folder.id }), menu("新建子文件夹", "new-subfolder", { value: folder.id }), sep(), menu("重命名文件夹", "rename-category", { value: folder.id }), moveTreeMenuItem("folder", folder.id, "移动文件夹"), menu("删除文件夹", "delete-category", { value: folder.id, danger: true })]; }
   function fileMenu(file) { return [menu("打开查看", "open-file", { value: file.id }), menu("下载文件", "download-file", { value: file.id }), moveTreeMenuItem("file", file.id), sep(), menu("永久删除", "delete-file", { value: file.id, danger: true })]; }
   function linkMenu(link) { const url = link.href; return [menu("在正文中打开", "open-link-editor", { value: url }), menu("在新标签页打开", "open-link-tab", { value: url }), sep(), menu("复制链接地址", "copy-link", { value: url })]; }
   function noteMenu(note) {
     if (note.deletedAt) return [menu("打开查看", "open-note", { value: note.id }), sep(), menu("恢复笔记", "restore-note", { value: note.id }), menu("永久删除", "permanent-delete", { value: note.id, danger: true })];
-    return [menu("打开笔记", "open-note", { value: note.id }), menu("在右侧分栏打开", "open-secondary", { value: note.id, disabled: note.id === activeNoteId }), menu(note.favorite ? "取消收藏" : "收藏笔记", "toggle-favorite", { value: note.id }), menu("复制笔记", "duplicate-note", { value: note.id }), moveTreeMenuItem("note", note.id), sep(), menu("导出 Markdown", "export-note", { value: note.id }), menu("导入 Markdown 笔记", "import-markdown"), menu("移入回收站", "trash-note", { value: note.id, danger: true })];
+    return [menu("打开笔记", "open-note", { value: note.id }), menu("在右侧分栏打开", "open-secondary", { value: note.id, disabled: note.id === activeNoteId }), menu(note.favorite ? "取消收藏" : "收藏笔记", "toggle-favorite", { value: note.id }), menu("复制笔记", "duplicate-note", { value: note.id }), moveTreeMenuItem("note", note.id), sep(), menu("导出 Markdown", "export-note", { value: note.id }), menu("导入笔记文件", "import-markdown", { value: note.categoryId || "" }), menu("移入回收站", "trash-note", { value: note.id, danger: true })];
   }
   function imageMenu() { return [menu("图片尺寸", null, { submenu: [menu("小尺寸", "image-size", { value: "small" }), menu("中等尺寸", "image-size", { value: "medium" }), menu("大尺寸", "image-size", { value: "large" }), menu("占满正文", "image-size", { value: "full" })] }), menu("图片对齐", null, { submenu: [menu("左对齐", "image-align", { value: "left" }), menu("居中", "image-align", { value: "center" }), menu("右对齐", "image-align", { value: "right" })] }), menu("复制图片", "image-copy", { shortcut: "Ctrl C" }), menu("剪切图片", "image-cut", { shortcut: "Ctrl X" }), menu("修改图片说明", "image-alt"), menu("下载图片", "image-download"), sep(), menu("删除图片", "image-delete", { danger: true })]; }
   function mermaidSourceMenu() { return [menu("渲染 Mermaid 图表", "render-mermaid"), sep(), menu("删除 Mermaid 源码块", "delete-mermaid", { danger: true })]; }
@@ -2106,7 +2385,7 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     else if (action === "permanent-delete-selected") permanentlyDeleteSelected();
     else if (action === "sort") { els.sortSelect.value = value; renderList(); }
     else if (action === "import") els.importFile.click();
-    else if (action === "import-markdown") triggerMarkdownImport();
+    else if (action === "import-markdown") triggerMarkdownImport(value || "");
     else if (action === "export") exportData();
     else if (action === "refresh") { render(); showToast("列表已刷新"); }
     else if (action === "cut" || action === "copy") { if (contextPayload?.input) contextPayload.input.focus(); else restoreEditorRange(); document.execCommand(action); if (action === "cut" && !contextPayload?.input) commitEditor(); }
@@ -2164,11 +2443,11 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     if (smart) {
       const view = smart.dataset.view;
       if (view === "trash") return { items: [menu("打开回收站", "open-view", { value: "trash" }), menu("清空回收站", "empty-trash", { danger: true })], payload: { view } };
-      return { items: [menu("新建笔记", "new-note"), menu("排序方式", null, { submenu: sortItems() }), ...(view === "all" ? [menu("导入 Markdown 笔记", "import-markdown")] : [])], payload: { view } };
+      return { items: [menu("新建笔记", "new-note"), menu("排序方式", null, { submenu: sortItems() }), ...(view === "all" ? [menu("批量导入笔记", "import-markdown")] : [])], payload: { view } };
     }
     const input = target.closest("[data-context='meta-input']"); if (input) return { items: [menu("剪切", "cut"), menu("复制", "copy"), menu("粘贴", "paste"), sep(), menu("全选", "select-all")], payload: { input } };
-    if (target.closest("#noteList")) return { items: [menu("新建笔记", "new-note"), menu("导入 Markdown 笔记", "import-markdown"), menu("排序方式", null, { submenu: sortItems() }), menu("刷新列表", "refresh")], payload: {} };
-    if (target.closest("#categoryList") || (target.closest("#sidebar") && !target.closest("button,input"))) return { items: [menu("新建文件夹", "add-category"), menu("新建笔记", "new-note"), sep(), menu("导入 Markdown 笔记", "import-markdown"), menu("导入数据", "import"), menu("备份数据", "export")], payload: {} };
+    if (target.closest("#noteList")) return { items: [menu("新建笔记", "new-note"), menu("批量导入笔记", "import-markdown"), menu("排序方式", null, { submenu: sortItems() }), menu("刷新列表", "refresh")], payload: {} };
+    if (target.closest("#categoryList") || (target.closest("#sidebar") && !target.closest("button,input"))) return { items: [menu("新建文件夹", "add-category"), menu("新建笔记", "new-note"), sep(), menu("批量导入笔记", "import-markdown"), menu("导入完整备份", "import"), menu("备份数据", "export")], payload: {} };
     if (target.closest("button")) return null;
     if (target.closest(".topbar") && !target.closest("button,input,label,select")) return { items: [menu("显示或隐藏区域", null, { submenu: [menu("侧边栏", "toggle-panel", { value: "sidebar" }), menu("笔记列表", "toggle-panel", { value: "list" }), menu("正文", "toggle-panel", { value: "editor" })] }), menu("进入专注模式", "focus"), menu("恢复默认布局", "reset-layout")], payload: {} };
     if (target.closest("#editorPanel")) return { items: [menu("新建笔记", "new-note"), menu("显示或隐藏区域", null, { submenu: [menu("侧边栏", "toggle-panel", { value: "sidebar" }), menu("笔记列表", "toggle-panel", { value: "list" }), menu("正文", "toggle-panel", { value: "editor" })] }), menu("进入专注模式", "focus")], payload: {} };
@@ -2373,8 +2652,22 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
       if (heading) { heading.scrollIntoView({ behavior: "smooth", block: "start" }); setTimeout(updateOutlineActive, 350); }
     });
 
-    els.exportButton.addEventListener("click", exportData); els.importButton.addEventListener("click", () => els.importFile.click());
-    els.importFile.addEventListener("change", () => { if (els.importFile.files[0]) importData(els.importFile.files[0]); els.importFile.value = ""; els.importFile.accept = "application/json,text/markdown,.json,.md,.markdown"; });
+    els.exportButton.addEventListener("click", exportData); els.importButton.addEventListener("click", () => openNoteImportDialog());
+    els.importFile.addEventListener("change", () => { if (els.importFile.files[0]) importData(els.importFile.files[0]); els.importFile.value = ""; els.importFile.accept = "application/json,.json"; });
+    els.noteImportClose.addEventListener("click", () => closeNoteImportDialog());
+    els.noteImportCancel.addEventListener("click", () => closeNoteImportDialog());
+    els.noteImportConfirm.addEventListener("click", confirmNoteImport);
+    els.noteImportBackdrop.addEventListener("mousedown", (event) => { if (event.target === els.noteImportBackdrop) closeNoteImportDialog(); });
+    els.noteImportDialog.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); closeNoteImportDialog(); } });
+    els.noteImportBackup.addEventListener("click", () => { if (noteImportBusy) return; closeNoteImportDialog(true); els.importFile.click(); });
+    els.noteImportFolder.addEventListener("change", () => { pendingNoteImportFolderId = els.noteImportFolder.value || ""; });
+    els.noteImportDrop.addEventListener("click", () => { if (!noteImportBusy) els.noteImportFile.click(); });
+    els.noteImportDrop.addEventListener("keydown", (event) => { if ((event.key === "Enter" || event.key === " ") && !noteImportBusy) { event.preventDefault(); els.noteImportFile.click(); } });
+    els.noteImportDrop.addEventListener("dragover", (event) => { event.preventDefault(); if (!noteImportBusy) { if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; els.noteImportDrop.classList.add("dragging"); } });
+    els.noteImportDrop.addEventListener("dragleave", (event) => { const related = event.relatedTarget; if (!(related instanceof Node) || !els.noteImportDrop.contains(related)) els.noteImportDrop.classList.remove("dragging"); });
+    els.noteImportDrop.addEventListener("drop", (event) => { event.preventDefault(); els.noteImportDrop.classList.remove("dragging"); if (!noteImportBusy) setNoteImportFiles(event.dataTransfer?.files || []); });
+    els.noteImportFile.addEventListener("change", () => { setNoteImportFiles(els.noteImportFile.files || []); els.noteImportFile.value = ""; });
+    els.noteImportQueue.addEventListener("click", (event) => { if (event.target.closest("[data-note-import-clear]")) { pendingNoteImportFiles = []; renderNoteImportQueue(); } });
     els.themeToggle.addEventListener("click", (event) => {
       event.stopPropagation();
       els.layoutPopover.hidden = true;

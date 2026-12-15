@@ -125,12 +125,12 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 7.8 7.5 9.5 4.4-1.7 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-5"/></svg>数据安全
             </button>
             <button class="utility-button" id="importButton">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 11l4 4 4-4M5 19h14" /></svg>导入数据
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 11l4 4 4-4M5 19h14" /></svg>导入笔记
             </button>
             <button class="utility-button" id="exportButton">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M8 8l4-4 4 4M5 20h14" /></svg>备份数据
             </button>
-            <input id="importFile" type="file" accept="application/json,text/markdown,.json,.md,.markdown" hidden />
+            <input id="importFile" type="file" accept="application/json,.json" hidden />
             <p id="storageSummary">正在检查数据安全状态…</p>
           </div>
         </aside>
@@ -406,6 +406,29 @@
         <p class="dialog-error" id="dialogError" hidden></p>
         <footer><button class="secondary-button" id="dialogCancel" type="button">取消</button><button class="secondary-button" id="dialogAlt" type="button" hidden></button><button class="primary-button" id="dialogConfirm" type="submit">确定</button></footer>
       </form>
+    </div>
+    <div class="note-import-backdrop" id="noteImportBackdrop" hidden>
+      <section class="note-import-dialog" id="noteImportDialog" role="dialog" aria-modal="true" aria-labelledby="noteImportTitle">
+        <header class="note-import-header">
+          <div><span>EasyNote</span><h2 id="noteImportTitle">批量导入笔记</h2><p>每个文件会生成一篇独立笔记，导入后可直接编辑正文。</p></div>
+          <button class="dialog-close" id="noteImportClose" type="button" aria-label="关闭">×</button>
+        </header>
+        <div class="note-import-body">
+          <label class="note-import-folder"><span>导入到文件夹</span><select id="noteImportFolder"></select></label>
+          <div class="note-import-drop" id="noteImportDrop" role="button" tabindex="0" aria-label="选择或拖入要导入的文件">
+            <strong>拖入文件，或点击选择</strong>
+            <span>支持 Markdown、TXT、HTML、RTF、Word (.docx) 和 OpenDocument (.odt)</span>
+            <small>可一次选择多个文件；旧版二进制 .doc 需先另存为 .docx 或 RTF。</small>
+          </div>
+          <input id="noteImportFile" type="file" accept=".md,.markdown,.mdown,.mkd,.mkdn,.txt,.text,.html,.htm,.xhtml,.rtf,.doc,.docx,.odt" multiple hidden />
+          <div class="note-import-queue" id="noteImportQueue" hidden></div>
+          <p class="note-import-status" id="noteImportStatus" role="status" aria-live="polite"></p>
+        </div>
+        <footer class="note-import-footer">
+          <button class="secondary-button" id="noteImportBackup" type="button">导入完整备份 JSON</button>
+          <div><button class="secondary-button" id="noteImportCancel" type="button">取消</button><button class="primary-button" id="noteImportConfirm" type="button" disabled>导入</button></div>
+        </footer>
+      </section>
     </div>
     <div class="safety-backdrop" id="safetyBackdrop" hidden>
       <section class="safety-center" role="dialog" aria-modal="true" aria-labelledby="safetyTitle">
