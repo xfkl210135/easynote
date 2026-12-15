@@ -1,0 +1,127 @@
+.content-editor .table-scroll {
+  width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  -webkit-overflow-scrolling: touch;
+}
+.content-editor table {
+  width: 100%;
+  min-width: max-content;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.content-editor > table { margin: 16px 0; }
+.content-editor th,
+.content-editor td {
+  min-width: 88px;
+  padding: 8px 11px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.content-editor th {
+  color: var(--text);
+  background: var(--surface-soft);
+  font-weight: 700;
+}
+.content-editor tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-soft) 58%, var(--surface)); }
+.content-editor tr:last-child > th,
+.content-editor tr:last-child > td { border-bottom: 0; }
+.content-editor th:last-child,
+.content-editor td:last-child { border-right: 0; }
+
+.content-editor h4,
+.content-editor h5,
+.content-editor h6 { margin: 1.25em 0 .5em; line-height: 1.4; }
+.content-editor h4 { font-size: 17px; }
+.content-editor h5 { font-size: 15px; }
+.content-editor h6 { color: var(--text-soft); font-size: 14px; }
+.content-editor blockquote blockquote { margin-left: 12px; }
+
+.content-editor ul.task-list {
+  padding-left: 1.2em;
+  list-style: none;
+}
+.content-editor ul.task-list > li:not(.task-list-item) { list-style: disc; }
+.content-editor li.task-list-item {
+  margin: 5px 0;
+  list-style: none;
+}
+.content-editor li.task-list-item > input[type="checkbox"],
+.content-editor li.task-list-item > p > input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.floating-content-editor .table-scroll {
+  width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--fn-border);
+  border-radius: 9px;
+  background: var(--fn-surface);
+  -webkit-overflow-scrolling: touch;
+}
+.floating-content-editor table {
+  width: 100%;
+  min-width: max-content;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--fn-text);
+  background: var(--fn-surface);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.floating-content-editor > table { margin: 16px 0; }
+.floating-content-editor th,
+.floating-content-editor td {
+  min-width: 88px;
+  padding: 8px 11px;
+  border-right: 1px solid var(--fn-border);
+  border-bottom: 1px solid var(--fn-border);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.floating-content-editor th { color: var(--fn-text); background: var(--fn-soft); font-weight: 700; }
+.floating-content-editor tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--fn-soft) 58%, var(--fn-surface)); }
+.floating-content-editor tr:last-child > th,
+.floating-content-editor tr:last-child > td { border-bottom: 0; }
+.floating-content-editor th:last-child,
+.floating-content-editor td:last-child { border-right: 0; }
+.floating-content-editor h4,
+.floating-content-editor h5,
+.floating-content-editor h6 { margin: 1.2em 0 .5em; line-height: 1.4; }
+.floating-content-editor h4 { font-size: 17px; }
+.floating-content-editor h5 { font-size: 15px; }
+.floating-content-editor h6 { color: var(--fn-muted); font-size: 14px; }
+.floating-content-editor blockquote blockquote { margin-left: 12px; }
+.floating-content-editor ul.task-list { padding-left: 1.2em; list-style: none; }
+.floating-content-editor ul.task-list > li:not(.task-list-item) { list-style: disc; }
+.floating-content-editor li.task-list-item { margin: 5px 0; list-style: none; }
+.floating-content-editor li.task-list-item > input[type="checkbox"],
+.floating-content-editor li.task-list-item > p > input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--fn-primary);
+  cursor: pointer;
+}

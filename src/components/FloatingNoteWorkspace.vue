@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { easyNoteRuntime } from "../services/legacy-runtime";
+import { editorHtmlToMarkdown, markdownToEditorHtml, normalizeEditorDom } from "../services/markdown-codec";
 import type { Folder, Note } from "../types/easynote";
-import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermaidSourceFromElement, prepareMermaidForStorage, renderMermaidBlock, renderMermaidSourceBlock, replaceCompletedMermaidFences } from "../services/mermaid";
+import { editMermaidDiagram, hydrateMermaidDiagrams, prepareMermaidForStorage, renderMermaidSourceBlock, replaceCompletedMermaidFences } from "../services/mermaid";
 
 const emit = defineEmits<{ close: [] }>();
 const revision = ref(0);
@@ -213,7 +214,7 @@ function syncRichContent() {
 
 function floatingHtmlForStorage(root = editor.value): string {
   if (!root) return "";
-  const clone = root.cloneNode(true) as HTMLElement; prepareMermaidForStorage(clone); return clone.innerHTML;
+  const clone = root.cloneNode(true) as HTMLElement; normalizeEditorDom(clone); prepareMermaidForStorage(clone); return clone.innerHTML;
 }
 
 function convertRichMarkdownShortcut() {
@@ -346,6 +347,7 @@ function loadEditorContent() {
   void nextTick().then(() => {
     if (token !== editorLoadToken || !editor.value) return;
     editor.value.innerHTML = activeNote.value?.content || "";
+    normalizeEditorDom(editor.value);
     ensureTrailingParagraph(editor.value);
     window.setTimeout(() => { if (token === editorLoadToken && editor.value) void hydrateMermaidDiagrams(editor.value); }, 0);
   });
@@ -429,51 +431,18 @@ function insertLink() {
 
 function escapeHtml(value: string) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] || char); }
 function htmlToMarkdown(html: string): string {
-  const root = document.createElement("div"); root.innerHTML = html || "";
-  const convert = (node: Node, depth = 0): string => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || "";
-    if (node.nodeType !== 1) return "";
-    const element = node as HTMLElement;
-    const inner = [...element.childNodes].map((child) => convert(child, depth)).join("");
-    switch (element.tagName.toLowerCase()) {
-      case "h1": return `# ${inner}\n\n`; case "h2": return `## ${inner}\n\n`; case "h3": return `### ${inner}\n\n`;
-      case "p": return `${inner}\n\n`;
-      case "div": return element.classList.contains("mermaid-diagram") ? `\`\`\`mermaid\n${mermaidSourceFromElement(element)}\n\`\`\`\n\n` : `${inner}\n\n`;
-      case "strong": case "b": return `**${inner}**`; case "em": case "i": return `*${inner}*`; case "code": return `\`${inner}\``;
-      case "pre": return `\`\`\`${element.dataset.codeLanguage === "mermaid" ? "mermaid" : ""}\n${codeSourceFromBlock(element)}\n\`\`\`\n\n`; case "blockquote": return `${inner.split("\n").filter(Boolean).map((line) => `> ${line}`).join("\n")}\n\n`;
-      case "a": return `[${inner}](${element.getAttribute("href") || ""})`;
-      case "img": { const id = element.dataset.attachmentId || ""; return id ? `![${element.getAttribute("alt") || "图片"}](easynote-attachment:${id})\n\n` : ""; }
-      case "ul": case "ol": return [...element.children].map((child, index) => `${"  ".repeat(depth)}${element.tagName === "OL" ? `${index + 1}.` : "-"} ${[...child.childNodes].map((item) => convert(item, depth + 1)).join("").trim()}\n`).join("") + "\n";
-      default: return inner;
-    }
-  };
-  return [...root.childNodes].map((node) => convert(node)).join("").replace(/\n{3,}/g, "\n\n").trim();
+  return editorHtmlToMarkdown(html, {
+    getAttachmentIdByUrl: (url) => runtime.value?.safety.getAttachmentIdByUrl(url) || "",
+  });
 }
 function markdownToHtml(markdown: string): string {
-  const images: string[] = [];
-  let source = String(markdown || "").replace(/!\[([^\]]*)\]\(easynote-attachment:([^)]+)\)/g, (_match, alt, id) => {
-    const url = runtime.value?.safety.getAttachmentUrl(id) || "";
-    images.push(`<img src="${escapeHtml(url)}" data-attachment-id="${escapeHtml(id)}" alt="${escapeHtml(alt || "图片")}" data-size="large" data-align="center">`);
-    return `\n@@IMAGE${images.length - 1}@@\n`;
+  const root = document.createElement("div");
+  root.innerHTML = markdownToEditorHtml(markdown, {
+    allowHtml: false,
+    resolveAttachmentUrl: (id) => runtime.value?.safety.getAttachmentUrl(id) || null,
   });
-  const code: string[] = [];
-  source = source.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_match, language, value) => {
-    const fallback = language ? `${language}\n${value}` : value;
-    code.push(renderMermaidBlock(value, language || "") || `<pre>${escapeHtml(fallback.trim())}</pre>`);
-    return `\n@@CODE${code.length - 1}@@\n`;
-  });
-  let text = escapeHtml(source).replace(/^### (.+)$/gm, "<h3>$1</h3>").replace(/^## (.+)$/gm, "<h2>$1</h2>").replace(/^# (.+)$/gm, "<h1>$1</h1>")
-    .replace(/^&gt; (.+)$/gm, "<blockquote>$1</blockquote>").replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>');
-  const result: string[] = []; let list: "ul" | "ol" | "" = "";
-  const closeList = () => { if (list) result.push(`</${list}>`); list = ""; };
-  for (const line of text.split("\n")) {
-    const unordered = line.match(/^[-*] (.+)$/), ordered = line.match(/^\d+\. (.+)$/);
-    if (unordered || ordered) { const type = unordered ? "ul" : "ol"; if (list !== type) { closeList(); result.push(`<${type}>`); list = type; } result.push(`<li>${(unordered || ordered)?.[1] || ""}</li>`); }
-    else { closeList(); if (line.trim()) result.push(/^<(h[1-3]|blockquote|pre|img|div)|^@@/.test(line) ? line : `<p>${line}</p>`); }
-  }
-  closeList();
-  return result.join("\n").replace(/@@IMAGE(\d+)@@/g, (_m, index) => images[Number(index)]).replace(/@@CODE(\d+)@@/g, (_m, index) => code[Number(index)]);
+  normalizeEditorDom(root);
+  return root.innerHTML;
 }
 function commitMarkdownContent(scheduleSave = true) {
   window.clearTimeout(markdownCommitTimer); markdownCommitTimer = 0;
@@ -488,11 +457,12 @@ async function toggleMode() {
   const note = activeNote.value; if (!note) return;
   if (editMode.value === "rich") {
     commitRichContent(false);
+    if (editor.value) normalizeEditorDom(editor.value);
     markdownText.value = htmlToMarkdown(editor.value?.innerHTML || note.content); editMode.value = "markdown";
   } else {
     commitMarkdownContent(false);
     note.content = markdownToHtml(markdownText.value); editMode.value = "rich";
-    await nextTick(); if (editor.value) { editor.value.innerHTML = note.content; void hydrateMermaidDiagrams(editor.value); }
+    await nextTick(); if (editor.value) { editor.value.innerHTML = note.content; normalizeEditorDom(editor.value); void hydrateMermaidDiagrams(editor.value); }
   }
   note.updatedAt = now(); touch(); void persist(true, "manual");
 }
@@ -723,7 +693,7 @@ function showContext(event: MouseEvent, noteId: string) { event.preventDefault()
 async function contextAction(action: "open" | "favorite" | "duplicate" | "trash") { const note = state.value?.notes.find((item) => item.id === contextMenu.value?.noteId); contextMenu.value = null; if (!note) return; if (action === "open") await selectNote(note.id); if (action === "favorite") await toggleFavorite(note); if (action === "duplicate") await duplicateNote(note); if (action === "trash") await trashNote(note); }
 async function openInMain() { const note = activeNote.value; if (!note) return; await flushCurrent("manual"); dispatchLock(""); runtime.value?.openNote(note.id); window.focus(); }
 async function openHistory() { const note = activeNote.value, current = runtime.value; if (!note || !current) return; await flushCurrent("manual"); historyItems.value = await current.safety.getHistory(note.id); historyOpen.value = true; }
-async function restoreHistory(id: string) { const note = activeNote.value, current = runtime.value; if (!note || !current) return; const snapshot = await current.safety.getHistorySnapshot(id); if (!snapshot) return; await current.safety.recordRecovery("history-restore", `恢复笔记历史“${note.title || "无标题笔记"}”前`, { note: structuredClone(note) }); Object.assign(note, snapshot, { id: note.id, updatedAt: now(), deletedAt: null }); touch(); historyOpen.value = false; await persist(true, "manual"); await nextTick(); if (editor.value) { editor.value.innerHTML = note.content; void hydrateMermaidDiagrams(editor.value); } }
+async function restoreHistory(id: string) { const note = activeNote.value, current = runtime.value; if (!note || !current) return; const snapshot = await current.safety.getHistorySnapshot(id); if (!snapshot) return; await current.safety.recordRecovery("history-restore", `恢复笔记历史“${note.title || "无标题笔记"}”前`, { note: structuredClone(note) }); Object.assign(note, snapshot, { id: note.id, updatedAt: now(), deletedAt: null }); touch(); historyOpen.value = false; await persist(true, "manual"); await nextTick(); if (editor.value) { editor.value.innerHTML = note.content; normalizeEditorDom(editor.value); void hydrateMermaidDiagrams(editor.value); } }
 function downloadMarkdown() { const note = activeNote.value; if (!note) return; const content = editMode.value === "markdown" ? markdownText.value : htmlToMarkdown(editor.value?.innerHTML || note.content); const blob = new Blob([content], { type: "text/markdown;charset=utf-8" }); const url = URL.createObjectURL(blob), anchor = editor.value?.ownerDocument.createElement("a") ?? document.createElement("a"); anchor.href = url; anchor.download = `${(note.title || "无标题笔记").replace(/[\\/:*?"<>|]/g, "-")}.md`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 
 function onSaveStatus(event: Event) {

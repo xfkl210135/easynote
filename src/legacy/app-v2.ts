@@ -4,7 +4,8 @@ import { TaskManager } from "./task-manager";
 import { WhiteboardManager } from "./whiteboard-manager";
 import { installEasyNoteRuntime, VueScheduleAdapter } from "../services/legacy-runtime";
 import { mergePortableState } from "../services/data-repository";
-import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermaidSourceFromElement, prepareMermaidForStorage, renderMermaidBlock, renderMermaidSourceBlock, replaceCompletedMermaidFences } from "../services/mermaid";
+import { editorHtmlToMarkdown, markdownToEditorHtml, normalizeEditorDom } from "../services/markdown-codec";
+import { editMermaidDiagram, hydrateMermaidDiagrams, prepareMermaidForStorage, renderMermaidSourceBlock, replaceCompletedMermaidFences } from "../services/mermaid";
 
 "use strict";
 
@@ -695,6 +696,7 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     els.tagInput.value = (note.tags || []).join(", ");
     els.contentEditor.innerHTML = note.content || "";
     normalizeRichImageStructure(els.contentEditor);
+    normalizeEditorDom(els.contentEditor);
     void hydrateMermaidDiagrams(els.contentEditor);
     els.contentEditor.querySelectorAll("a[href]").forEach((link) => { link.removeAttribute("target"); link.rel = "noopener noreferrer"; });
     els.markdownEditor.value = htmlToMarkdown(note.content || "");
@@ -836,6 +838,7 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
   function getCleanPrimaryHtml() {
     const clone = els.contentEditor.cloneNode(true);
     normalizeRichImageStructure(clone);
+    normalizeEditorDom(clone);
     prepareMermaidForStorage(clone);
     clone.querySelectorAll(".image-selected,.context-target").forEach((element) => element.classList.remove("image-selected", "context-target"));
     return clone.innerHTML;
@@ -855,7 +858,10 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
   function setEditorMode(convert = true) {
     const markdown = editMode === "markdown";
     if (convert) {
-      if (markdown) els.markdownEditor.value = htmlToMarkdown(els.contentEditor.innerHTML);
+      if (markdown) {
+        normalizeEditorDom(els.contentEditor);
+        els.markdownEditor.value = htmlToMarkdown(els.contentEditor.innerHTML);
+      }
       else { els.contentEditor.innerHTML = markdownToHtml(els.markdownEditor.value); normalizeRichImageStructure(els.contentEditor); void hydrateMermaidDiagrams(els.contentEditor); }
     }
     els.contentEditor.hidden = markdown; els.markdownEditor.hidden = !markdown;
@@ -883,6 +889,7 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     els.secondaryNoteSelect.value = note.id;
     els.secondaryTitle.value = note.title || "";
     els.secondaryContent.innerHTML = note.content || "";
+    normalizeEditorDom(els.secondaryContent);
     els.secondaryEditor.hidden = false;
     setOutlinePane(outlinePane === "secondary" ? "secondary" : "primary", false);
   }
@@ -1097,123 +1104,21 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
     window.addEventListener("pointerup", end, { once: true });
   }
 
-  function safeImageLayoutValue(value, units = ["%", "px"]) {
-    const match = String(value || "").trim().match(/^(\d+(?:\.\d+)?)(%|px)$/);
-    if (!match || !units.includes(match[2])) return "";
-    const number = Number(match[1]);
-    if (!Number.isFinite(number) || number < 0 || (match[2] === "%" ? number > 100 : number > 5000)) return "";
-    return `${number}${match[2]}`;
-  }
-
-  function markdownImageToHtml(alt, rawTarget, rawMeta = "") {
-    const target = String(rawTarget || "").trim();
-    let attachmentId = "", src = "";
-    if (target.startsWith("easynote-attachment:")) {
-      attachmentId = target.slice("easynote-attachment:".length);
-      if (!/^[\w.-]+$/.test(attachmentId)) return "";
-      src = safety?.getAttachmentUrl(attachmentId) || "";
-    } else if (target.startsWith("blob:")) {
-      attachmentId = safety?.getAttachmentIdByUrl?.(target) || "";
-      src = attachmentId ? (safety?.getAttachmentUrl(attachmentId) || "") : "";
-    } else if (/^data:image\/(?:jpeg|png|webp|gif);base64,/i.test(target)) src = target;
-    if (!src) return "";
-
-    const meta = {};
-    String(rawMeta || "").split(/\s+/).forEach((part) => {
-      const separator = part.indexOf("=");
-      if (separator > 0) meta[part.slice(0, separator)] = part.slice(separator + 1);
-    });
-    const size = ["small", "medium", "large", "full", "custom"].includes(meta.size) ? meta.size : "large";
-    const align = ["left", "center", "right", "free"].includes(meta.align) ? meta.align : "center";
-    const wrap = meta.wrap === "side" ? "side" : "below";
-    const width = safeImageLayoutValue(meta.width), height = safeImageLayoutValue(meta.height);
-    const left = safeImageLayoutValue(meta.left), right = safeImageLayoutValue(meta.right);
-    const styles = [];
-    if (width) styles.push(`width:${width}`);
-    if (height) styles.push(`height:${height}`);
-    if (left) styles.push(`margin-left:${left}`);
-    if (right) styles.push(`margin-right:${right}`);
-    return `<img src="${escapeAttr(src)}"${attachmentId ? ` data-attachment-id="${escapeAttr(attachmentId)}"` : ""} alt="${escapeAttr(alt || "图片")}" data-size="${size}" data-align="${align}" data-wrap="${wrap}"${styles.length ? ` style="${styles.join(";")}"` : ""}>`;
-  }
-
   function markdownToHtml(markdown) {
-    const codeBlocks = [], imageBlocks = [];
-    let prepared = String(markdown || "").replace(/\r\n/g, "\n")
-      .replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, language, code) => {
-        const mermaid = renderMermaidBlock(code, language || "");
-        const fallback = language ? `${language}\n${code}` : code;
-        codeBlocks.push(mermaid || `<pre>${escapeHtml(fallback.trim())}</pre>`);
-        return `\n@@CODE${codeBlocks.length - 1}@@\n`;
-      })
-      .replace(/<!--\s*easynote:image-clear\s*-->/gi, "\n@@IMAGECLEAR@@\n")
-      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)(?:\{([^}\n]*)\})?/g, (match, alt, target, meta) => {
-        const html = markdownImageToHtml(alt, target, meta);
-        if (!html) return match;
-        imageBlocks.push(html); return `\n@@IMAGE${imageBlocks.length - 1}@@\n`;
-      });
-    let text = escapeHtml(prepared);
-    text = text
-      .replace(/^### (.+)$/gm, "<h3>$1</h3>").replace(/^## (.+)$/gm, "<h2>$1</h2>").replace(/^# (.+)$/gm, "<h1>$1</h1>")
-      .replace(/^&gt; (.+)$/gm, "<blockquote>$1</blockquote>")
-      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>');
-    const lines = text.split("\n"), result = []; let listType = null;
-    const closeList = () => { if (listType) { result.push(`</${listType}>`); listType = null; } };
-    lines.forEach((line) => {
-      const ul = line.match(/^[-*] (.+)$/), ol = line.match(/^\d+\. (.+)$/);
-      if (ul || ol) { const type = ul ? "ul" : "ol"; if (listType !== type) { closeList(); result.push(`<${type}>`); listType = type; } result.push(`<li>${(ul || ol)[1]}</li>`); }
-      else { closeList(); if (!line.trim()) result.push(""); else if (/^<(h[1-3]|blockquote|pre|img|div)/.test(line) || /^@@(?:CODE|IMAGE)/.test(line)) result.push(line); else result.push(`<p>${line}</p>`); }
-    });
-    closeList();
     const container = document.createElement("div");
-    container.innerHTML = result.join("\n")
-      .replace(/@@CODE(\d+)@@/g, (_, i) => codeBlocks[Number(i)])
-      .replace(/@@IMAGE(\d+)@@/g, (_, i) => imageBlocks[Number(i)])
-      .replace(/@@IMAGECLEAR@@/g, '<i data-image-clear-marker="true"></i>');
-    container.querySelectorAll("[data-image-clear-marker]").forEach((marker) => { const next = marker.nextElementSibling; if (next) next.dataset.imageClear = "true"; marker.remove(); });
-    normalizeRichImageStructure(container); return container.innerHTML;
+    container.innerHTML = markdownToEditorHtml(markdown, {
+      allowHtml: false,
+      resolveAttachmentUrl: (id) => safety?.getAttachmentUrl?.(id) || null,
+    });
+    normalizeRichImageStructure(container);
+    normalizeEditorDom(container);
+    return container.innerHTML;
   }
 
   function htmlToMarkdown(html) {
-    const div = document.createElement("div"); div.innerHTML = html || "";
-    normalizeRichImageStructure(div);
-    const convert = (node, depth = 0) => {
-      if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-      if (node.nodeType !== Node.ELEMENT_NODE) return "";
-      const inner = [...node.childNodes].map((child) => convert(child, depth)).join("");
-      const clearPrefix = node.dataset.imageClear === "true" ? "<!-- easynote:image-clear -->\n" : "";
-      switch (node.tagName.toLowerCase()) {
-        case "h1": return `${clearPrefix}# ${inner}\n\n`; case "h2": return `${clearPrefix}## ${inner}\n\n`; case "h3": return `${clearPrefix}### ${inner}\n\n`;
-        case "p": return `${clearPrefix}${inner}\n\n`;
-        case "div": return node.classList.contains("mermaid-diagram") ? `${clearPrefix}\`\`\`mermaid\n${mermaidSourceFromElement(node)}\n\`\`\`\n\n` : `${clearPrefix}${inner}\n\n`;
-        case "strong": case "b": return `**${inner}**`; case "em": case "i": return `*${inner}*`;
-        case "blockquote": return clearPrefix + inner.split("\n").filter(Boolean).map((line) => `> ${line}`).join("\n") + "\n\n";
-        case "pre": return `${clearPrefix}\`\`\`${node.dataset.codeLanguage === "mermaid" ? "mermaid" : ""}\n${codeSourceFromBlock(node)}\n\`\`\`\n\n`;
-        case "code": return `\`${inner}\``;
-        case "a": return `[${inner}](${node.getAttribute("href") || ""})`;
-        case "img": {
-          const src = node.getAttribute("src") || "";
-          const attachmentId = node.dataset.attachmentId || safety?.getAttachmentIdByUrl?.(src) || "";
-          const target = attachmentId ? `easynote-attachment:${attachmentId}` : src;
-          const alt = (node.getAttribute("alt") || "图片").replace(/\]/g, "\\]").replace(/[\r\n]+/g, " ");
-          const size = ["small", "medium", "large", "full", "custom"].includes(node.dataset.size) ? node.dataset.size : "large";
-          const align = ["left", "center", "right", "free"].includes(node.dataset.align) ? node.dataset.align : "center";
-          const wrap = node.dataset.wrap === "side" ? "side" : "below";
-          const meta = [`size=${size}`, `align=${align}`, `wrap=${wrap}`];
-          const width = safeImageLayoutValue(node.style.width), height = safeImageLayoutValue(node.style.height);
-          const left = safeImageLayoutValue(node.style.marginLeft), right = safeImageLayoutValue(node.style.marginRight);
-          if (width) meta.push(`width=${width}`);
-          if (height) meta.push(`height=${height}`);
-          if (left) meta.push(`left=${left}`);
-          if (right) meta.push(`right=${right}`);
-          return `![${alt}](${target}){${meta.join(" ")}}\n\n`;
-        }
-        case "hr": return "---\n\n";
-        case "ul": case "ol": return clearPrefix + [...node.children].map((li, index) => `${"  ".repeat(depth)}${node.tagName === "OL" ? `${index + 1}.` : "-"} ${[...li.childNodes].map((child) => convert(child, depth + 1)).join("").trim()}\n`).join("") + "\n";
-        case "li": return inner; default: return inner;
-      }
-    };
-    return [...div.childNodes].map((node) => convert(node)).join("").replace(/\n{3,}/g, "\n\n").trim();
+    return editorHtmlToMarkdown(html, {
+      getAttachmentIdByUrl: (url) => safety?.getAttachmentIdByUrl?.(url) || "",
+    });
   }
 
   function finishDialog(value) {
@@ -2565,7 +2470,10 @@ import { codeSourceFromBlock, editMermaidDiagram, hydrateMermaidDiagrams, mermai
       const link = event.target.closest("a[href]");
       if (link) { event.preventDefault(); link.removeAttribute("target"); link.rel = "noopener noreferrer"; if (event.ctrlKey || event.metaKey || event.shiftKey) openLinkNewTab(link.href); else openLinkInEditor(link.href, link.textContent); return; }
       if (event.target.matches("img")) selectImageForResize(event.target); else if (!event.target.closest("#imageResizeOverlay")) deselectImage();
-      if (event.target.matches("input[type='checkbox']")) updateActiveNote({ content: els.contentEditor.innerHTML });
+      if (event.target.matches("input[type='checkbox']")) {
+        normalizeEditorDom(els.contentEditor);
+        updateActiveNote({ content: els.contentEditor.innerHTML });
+      }
       setOutlinePane("primary");
     });
     els.contentEditor.addEventListener("auxclick", (event) => { const link = event.target.closest("a[href]"); if (link && event.button === 1) { event.preventDefault(); openLinkNewTab(link.href); } });

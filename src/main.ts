@@ -3,6 +3,7 @@ import { createPinia } from "pinia";
 import App from "./App.vue";
 import { router } from "./router";
 import "./mobile-pwa.css";
+import "./markdown.css";
 import "./note-import.css";
 
 const root = document.querySelector("#vue-shell-root");

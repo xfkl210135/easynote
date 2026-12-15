@@ -27,7 +27,31 @@ tags: [项目, 导入]
 
 ## 导入后的正文
 
-这里包含 **关键内容** 和 [参考链接](https://example.com/guide)。
+#### 四级标题
+
+这里包含 **关键内容**、~~已废弃~~、\`行内代码\` 和 [参考链接](https://example.com/guide)。
+
+> 引用正文
+>
+> > 嵌套引用
+
+- [x] 已完成任务
+- [ ] 未完成任务
+
+| 名称 | 数值 | 说明 |
+| :--- | ---: | :---: |
+| 表格一 | 10 | 正确保留 |
+| 表格二 | 20 | 第二行 |
+
+1. 有序项目一
+   - 嵌套子项
+2. 有序项目二
+
+\`\`\`js
+const table = "kept";
+\`\`\`
+
+---
 
 <script>window.__noteImportXss = true</script>
 <img src="missing.png" alt="无效图片" onerror="window.__noteImportXss = true">
@@ -57,8 +81,60 @@ tags: [项目, 导入]
   await expect(page.locator("#categorySelect option:checked")).toContainText("学习");
   await expect(page.locator("#contentEditor")).toContainText("导入后的正文");
   await expect(page.locator("#contentEditor strong")).toHaveText("关键内容");
+  await expect(page.locator("#contentEditor h4")).toHaveText("四级标题");
+  await expect(page.locator("#contentEditor del")).toHaveText("已废弃");
+  await expect(page.locator("#contentEditor blockquote").first()).toContainText("引用正文");
+  await expect(page.locator("#contentEditor pre[data-code-language='js']")).toContainText('const table = "kept";');
+  await expect(page.locator("#contentEditor hr")).toHaveCount(1);
+  const markdownTable = page.locator("#contentEditor .table-scroll table");
+  await expect(markdownTable).toBeVisible();
+  await expect(markdownTable.locator("th")).toHaveText(["名称", "数值", "说明"]);
+  await expect(markdownTable.locator("tbody tr")).toHaveCount(2);
+  await expect(markdownTable).toContainText("表格一");
+  const markdownTableStyle = await markdownTable.evaluate((table) => ({
+    collapse: getComputedStyle(table).borderCollapse,
+    cellBorder: getComputedStyle(table.querySelector("td") as HTMLTableCellElement).borderRightStyle,
+    cellPadding: getComputedStyle(table.querySelector("td") as HTMLTableCellElement).paddingLeft,
+  }));
+  expect(markdownTableStyle.collapse).toBe("collapse");
+  expect(markdownTableStyle.cellBorder).toBe("solid");
+  expect(markdownTableStyle.cellPadding).not.toBe("0px");
+  const taskCheckboxes = page.locator("#contentEditor ul.task-list input[type='checkbox']");
+  await expect(taskCheckboxes).toHaveCount(2);
+  await expect(taskCheckboxes.nth(0)).toBeChecked();
+  await expect(taskCheckboxes.nth(1)).not.toBeChecked();
+  await expect(taskCheckboxes.nth(0)).toBeEnabled();
+  await taskCheckboxes.nth(1).click();
+  await expect(taskCheckboxes.nth(1)).toBeChecked();
   await expect(page.locator("#contentEditor script")).toHaveCount(0);
   await expect(page.locator("#contentEditor img")).toHaveCount(0);
+  await expect(page.locator("#saveIndicator")).toContainText("已验证保存");
+
+  await page.locator("#modeToggle").click();
+  const markdownEditor = page.locator("#markdownEditor");
+  await expect(markdownEditor).toBeVisible();
+  const markdownSource = await markdownEditor.inputValue();
+  expect(markdownSource).toContain("#### 四级标题");
+  expect(markdownSource).toContain("~~已废弃~~");
+  expect(markdownSource).toContain("| 名称 | 数值 | 说明 |");
+  expect(markdownSource).toContain("| :--- | ---: | :---: |");
+  expect(markdownSource).toContain("| 表格一 | 10 | 正确保留 |");
+  expect(markdownSource).toContain("- [x] 已完成任务");
+  expect(markdownSource).toContain("- [x] 未完成任务");
+  expect(markdownSource).toContain("> 引用正文");
+  expect(markdownSource).toContain("1. 有序项目一");
+  expect(markdownSource).toContain("   - 嵌套子项");
+  expect(markdownSource).toContain('```js\nconst table = "kept";\n```');
+  expect(markdownSource).toContain("[参考链接](https://example.com/guide)");
+
+  await page.locator("#modeToggle").click();
+  await expect(page.locator("#contentEditor")).toBeVisible();
+  await expect(page.locator("#contentEditor .table-scroll table")).toBeVisible();
+  await expect(page.locator("#contentEditor .table-scroll table")).toContainText("正确保留");
+  await expect(page.locator("#contentEditor h4")).toHaveText("四级标题");
+  await expect(page.locator("#contentEditor del")).toHaveText("已废弃");
+  await expect(page.locator("#contentEditor ul.task-list input[type='checkbox']")).toHaveCount(2);
+  await expect(page.locator("#contentEditor ul.task-list input[type='checkbox']").nth(1)).toBeChecked();
   await expect(page.locator("#saveIndicator")).toContainText("已验证保存");
 
   const stored = await page.evaluate(async () => {
@@ -89,7 +165,8 @@ tags: [项目, 导入]
   await page.locator("#noteList .note-card").filter({ hasText: "年度总结 DOCX" }).click();
   await expect(page.locator("#titleInput")).toHaveValue("年度总结 DOCX");
   await expect(page.locator("#contentEditor")).toContainText("文档正文标题");
-  await expect(page.locator("#contentEditor table")).toBeVisible();
+  await expect(page.locator("#contentEditor .table-scroll table")).toBeVisible();
+  await expect(page.locator("#contentEditor .table-scroll table")).toContainText("单元格 A");
   const importedImage = page.locator("#contentEditor img");
   await expect(importedImage).toBeVisible();
   await expect.poll(() => importedImage.evaluate((image: HTMLImageElement) => image.naturalWidth > 0 && image.naturalHeight > 0)).toBe(true);

@@ -1,6 +1,5 @@
 import DOMPurify from "dompurify";
-import { Marked, type Tokens } from "marked";
-import { renderMermaidBlock } from "./mermaid";
+import { markdownToEditorHtml, normalizeEditorDom } from "./markdown-codec";
 
 export type NoteImportFormat = "markdown" | "text" | "html" | "rtf" | "docx" | "odt";
 export type NoteImportCandidateFormat = NoteImportFormat | "doc";
@@ -65,7 +64,10 @@ const ALLOWED_DATA_ATTRS = new Set([
   "data-wrap",
 ]);
 
-const ALLOWED_CLASSES = new Set(["check-item", "mermaid-diagram", "mermaid-error", "mermaid-source"]);
+const ALLOWED_CLASSES = new Set([
+  "check-item", "contains-task-list", "mermaid-diagram", "mermaid-error", "mermaid-source",
+  "table-scroll", "task-list", "task-list-item",
+]);
 const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i;
 const SAFE_LINK = /^(?:https?:|mailto:|tel:|#)/i;
 
@@ -145,43 +147,8 @@ function parseMarkdown(raw: string, fileName: string, options: NoteImportOptions
 }
 
 function convertMarkdownToHtml(markdown: string, options: NoteImportOptions): string {
-  const prepared = stripEasyNoteImageMetadata(markdown);
-  const parser = new Marked({
-    gfm: true,
-    breaks: false,
-    async: false,
-    renderer: {
-      code({ text, lang }: Tokens.Code) {
-        const language = String(lang || "").trim().split(/\s+/)[0];
-        if (language.toLowerCase() === "mermaid") return `${renderMermaidBlock(text, "mermaid")}\n`;
-        return `<pre${language ? ` data-code-language="${escapeAttr(language)}"` : ""}>${escapeHtml(text)}</pre>\n`;
-      },
-      image({ href, text, title }: Tokens.Image) {
-        const resolved = resolveMarkdownImage(href, options);
-        if (!resolved) return text ? escapeHtml(text) : "";
-        return `<img src="${escapeAttr(resolved.src)}" alt="${escapeAttr(text || "图片")}"${resolved.attachmentId ? ` data-attachment-id="${escapeAttr(resolved.attachmentId)}"` : ""}${title ? ` title="${escapeAttr(title)}"` : ""}>`;
-      },
-    },
-  });
-  const html = parser.parse(prepared) as string;
+  const html = markdownToEditorHtml(markdown, { allowHtml: true, resolveAttachmentUrl: options.resolveAttachmentUrl });
   return sanitizeNoteHtml(html);
-}
-
-function resolveMarkdownImage(href: string, options: NoteImportOptions): { src: string; attachmentId?: string } | null {
-  const target = String(href || "").trim();
-  if (!target) return null;
-  if (target.startsWith("easynote-attachment:")) {
-    const id = target.slice("easynote-attachment:".length);
-    if (!/^[\w.-]+$/.test(id)) return null;
-    const src = options.resolveAttachmentUrl?.(id);
-    return src ? { src, attachmentId: id } : null;
-  }
-  if (/^https?:\/\//i.test(target) || /^blob:/i.test(target) || SAFE_IMAGE_DATA_URL.test(target)) return { src: target };
-  return null;
-}
-
-function stripEasyNoteImageMetadata(markdown: string): string {
-  return markdown.replace(/(!\[[^\]]*\]\([^)]+\))\{(?:size|align|wrap|width|height|left|right)=[^}\n]*\}/g, "$1");
 }
 
 function parseHtml(raw: string, fileName: string): ImportedNoteDocument {
@@ -227,7 +194,7 @@ export function sanitizeNoteHtml(rawHtml: string): string {
     });
   });
   root.querySelectorAll("[class]").forEach((element) => {
-    const kept = (element.getAttribute("class") || "").split(/\s+/).filter((name) => ALLOWED_CLASSES.has(name));
+    const kept = (element.getAttribute("class") || "").split(/\s+/).filter((name) => ALLOWED_CLASSES.has(name) || name.startsWith("language-"));
     if (kept.length) element.setAttribute("class", kept.join(" "));
     else element.removeAttribute("class");
   });
@@ -242,7 +209,7 @@ export function sanitizeNoteHtml(rawHtml: string): string {
       return;
     }
     input.setAttribute("type", "checkbox");
-    input.setAttribute("disabled", "");
+    input.removeAttribute("disabled");
     input.setAttribute("contenteditable", "false");
   });
   root.querySelectorAll("a[href]").forEach((anchor) => {
@@ -267,6 +234,7 @@ export function sanitizeNoteHtml(rawHtml: string): string {
     if (!table.querySelector("tr")) table.remove();
     else table.querySelectorAll("th,td").forEach((cell) => { if (!cell.textContent?.trim() && !cell.querySelector("img")) cell.innerHTML = "<br>"; });
   });
+  normalizeEditorDom(root);
   return template.innerHTML.trim() || "<p><br></p>";
 }
 
